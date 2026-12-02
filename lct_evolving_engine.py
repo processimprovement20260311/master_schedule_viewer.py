@@ -78,6 +78,15 @@ RAW_RATINGS = {
 
 BASE_RATINGS = {team: Ratings(s["OFF"], s["DEF"], s["SPT"], round((s["OFF"]*3 + s["DEF"]*3 + s["SPT"]) / 7, 2)) for team, s in RAW_RATINGS.items()}
 
+# Pre-calculate Expected Rank for each team based on their Base Overall
+EXPECTED_RANKS = {}
+sorted_teams = sorted(TEAMS, key=lambda t: BASE_RATINGS[t].Overall, reverse=True)
+for i, team in enumerate(sorted_teams):
+    EXPECTED_RANKS[team] = i + 1
+
+# Identify the Bottom 8 teams by Base Overall
+BOTTOM_8 = set(sorted_teams[-8:])
+
 # ============================================================
 # 2. SCHEDULE & SIMULATION
 # ============================================================
@@ -167,84 +176,55 @@ def compute_league_table(results, tiebreak_rng):
     return ranked, table
 
 # ============================================================
-# 3. RATING EVOLUTION (ZERO-SUM TIERED MODEL)
+# 3. RATING EVOLUTION (BENCHMARK ANCHORED FORMULA)
 # ============================================================
-def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, pre_ratings, rng):
-    raw_deltas = {}
-    
-    # Step 1: Calculate Raw Deltas
-    for rank_idx, team in enumerate(ranked):
-        rank = rank_idx + 1
-        delta = 0.0
-        
-        if rank <= 8: tier = 1
-        elif rank <= 24: tier = 2
-        else: tier = 3
-        
-        # Expected rank is the center of the tier
-        expected_rank = 4.5 if tier == 1 else (16.5 if tier == 2 else 28.5)
-        
-        # 0.20 points per rank above/below expectation
-        delta += (expected_rank - rank) * 0.20
-        
-        # Phase Bonuses
-        base_bonus = 0.0
-        if team == ranked[0]: base_bonus += 1.5
-        if team == cup_champ: base_bonus += 1.0
-        if team == soe_champ: base_bonus += 1.0
-        if team == sb_champ:  base_bonus += 2.0
-        
-        # Tier multipliers
-        mult = 0.6 if tier == 1 else (1.0 if tier == 2 else 1.6)
-        delta += base_bonus * mult
-        
-        # Floor for bottom tier
-        if tier == 3 and delta < 0:
-            delta = 0.0
-            
-        # Hard Cap per season (Max +3 / -3)
-        delta = clamp(delta, -3.0, 3.0)
-        raw_deltas[team] = delta
-
-    # Step 2: Apply the actual rating caps
-    actual_deltas = {}
-    for team in TEAMS:
-        current_rating = pre_ratings[team].Overall
-        raw = raw_deltas[team]
-        
-        # Calculate new rating and cap it at 99/40
-        new_rating = clamp(current_rating + raw, 40.0, 99.0)
-        
-        # The actual delta is the difference between the capped new rating and current
-        actual_deltas[team] = new_rating - current_rating
-
-    # Step 3: Global Mean Preservation (Zero-Sum)
-    # Calculate the average delta across all teams
-    league_avg_delta = sum(actual_deltas.values()) / len(actual_deltas)
-    
-    # Step 4: Apply zero-sum and final noise
+def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ):
     final_ratings = {}
     final_deltas = {}
     
-    for team in TEAMS:
-        # Subtract average to enforce zero-sum
-        balanced_delta = actual_deltas[team] - league_avg_delta
+    for rank_idx, team in enumerate(ranked):
+        actual_rank = rank_idx + 1
+        base_rating = BASE_RATINGS[team].Overall
+        expected_rank = EXPECTED_RANKS[team]
         
-        # Add tiny noise
-        noise = rng.next_float() * 0.4 - 0.2
-        final_delta = balanced_delta + noise
+        adjustment = 0.0
         
-        # Apply final change
-        new_overall = clamp(pre_ratings[team].Overall + final_delta, 40.0, 99.0)
+        # 1. Standings Reward (Flat Bonus)
+        if actual_rank == 1: adjustment += 1.5
+        elif actual_rank == 2: adjustment += 1.0
+        elif actual_rank == 3: adjustment += 0.75
+        elif actual_rank <= 10: adjustment += 0.25
         
-        # Record the *actual* final change after all clamping
-        recorded_delta = new_overall - pre_ratings[team].Overall
-        final_deltas[team] = recorded_delta
+        # 2. Expectation Bonus (Surprise Factor)
+        expectation_delta = (expected_rank - actual_rank) * 0.15
+        adjustment += expectation_delta
+        
+        # 3. Phase Bonuses
+        phase_bonus = 0.0
+        if team == cup_champ: phase_bonus += 0.75
+        if team == soe_champ: phase_bonus += 0.75
+        if team == sb_champ:  phase_bonus += 1.5
+        
+        # Apply Bottom 8 multiplier
+        if team in BOTTOM_8:
+            phase_bonus *= 1.5
+            
+        adjustment += phase_bonus
+        
+        # 4. Hard Anchor Cap (+4.0 / -4.0)
+        clamped_adj = clamp(adjustment, -4.0, 4.0)
+        final_deltas[team] = clamped_adj
+        
+        # Apply to Base Rating
+        new_overall = clamp(base_rating + clamped_adj, 40.0, 99.0)
+        
+        # Calculate the actual shift (in case 99 cap was hit)
+        actual_shift = new_overall - base_rating
         
         final_ratings[team] = Ratings(
-            OFF=clamp(pre_ratings[team].OFF + recorded_delta, 40, 99),
-            DEF=clamp(pre_ratings[team].DEF + recorded_delta, 40, 99),
-            SPT=clamp(pre_ratings[team].SPT + recorded_delta, 40, 99),
+            OFF=clamp(BASE_RATINGS[team].OFF + actual_shift, 40, 99),
+            DEF=clamp(BASE_RATINGS[team].DEF + actual_shift, 40, 99),
+            SPT=clamp(BASE_RATINGS[team].SPT + actual_shift, 40, 99),
             Overall=new_overall
         )
         
@@ -286,13 +266,11 @@ with st.sidebar:
         
     st.markdown("---")
     
-    # Calculate league average
     avg_overall = sum(r.Overall for r in current_ratings.values()) / 32
     st.metric("League Average Rating", f"{avg_overall:.2f}")
-    st.caption("(Starts at ~82.0 and should stay there)")
     
     st.subheader(f"Ratings (Start of Season {season})")
-    df_ratings = pd.DataFrame([{"Team": k, "Overall": round(v.Overall, 1)} for k, v in current_ratings.items()])
+    df_ratings = pd.DataFrame([{"Team": k, "Overall": round(v.Overall, 1), "Base": BASE_RATINGS[k].Overall} for k, v in current_ratings.items()])
     df_ratings = df_ratings.sort_values("Overall", ascending=False)
     st.dataframe(df_ratings, hide_index=True, use_container_width=True)
 
@@ -318,7 +296,7 @@ if st.button("▶️ Simulate Season", type="primary"):
         soe_champ = TEAMS[int(rng.next_int(0, 31))]
         sb_champ = TEAMS[int(rng.next_int(0, 31))]
         
-        new_ratings, deltas = evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, current_ratings, rng)
+        new_ratings, deltas = evolve_ratings(ranked, cup_champ, soe_champ, sb_champ)
         
         st.session_state.history.append({
             "Season": season,
