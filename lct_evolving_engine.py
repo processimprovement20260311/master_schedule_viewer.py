@@ -81,13 +81,6 @@ RAW_RATINGS = {
 
 BASE_RATINGS = {team: Ratings(s["OFF"], s["DEF"], s["SPT"], round((s["OFF"]*3 + s["DEF"]*3 + s["SPT"]) / 7, 2)) for team, s in RAW_RATINGS.items()}
 
-EXPECTED_RANKS = {}
-sorted_teams = sorted(TEAMS, key=lambda t: BASE_RATINGS[t].Overall, reverse=True)
-for i, team in enumerate(sorted_teams):
-    EXPECTED_RANKS[team] = i + 1
-
-BOTTOM_8 = set(sorted_teams[-8:])
-
 # ============================================================
 # 2. SCHEDULE & SIMULATION
 # ============================================================
@@ -312,17 +305,23 @@ def sim_playoffs(ranked, cup_champ, soe_champ, subs, ratings):
     }
 
 # ============================================================
-# 4. RATING EVOLUTION (MEAN REVERSION / GRAVITY)
+# 4. RATING EVOLUTION (DYNAMIC EXPECTATION)
 # ============================================================
 def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, current_ratings):
     final_ratings = {}
     final_deltas = {}
     
+    # 1. Calculate Dynamic Expected Ranks based on CURRENT ratings
+    # A 99-rated team is expected to be 1st. A 40-rated team is expected to be 32nd.
+    expected_ranks = {}
+    sorted_current = sorted(TEAMS, key=lambda t: current_ratings[t].Overall, reverse=True)
+    for idx, team in enumerate(sorted_current):
+        expected_ranks[team] = idx + 1
+        
     for rank_idx, team in enumerate(ranked):
         actual_rank = rank_idx + 1
         current_rating = current_ratings[team].Overall
-        base_rating = BASE_RATINGS[team].Overall
-        expected_rank = EXPECTED_RANKS[team]
+        expected_rank = expected_ranks[team]
         
         raw_delta = 0.0
         
@@ -332,7 +331,7 @@ def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, current_ratings):
         elif actual_rank == 3: raw_delta += 0.75
         elif actual_rank <= 10: raw_delta += 0.25
         
-        # 2. Expectation Bonus
+        # 2. Expectation Bonus (Dynamic)
         expectation_delta = (expected_rank - actual_rank) * 0.15
         is_champion = (team == cup_champ or team == soe_champ or team == sb_champ)
         if is_champion and expectation_delta < -1.5:
@@ -345,25 +344,21 @@ def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, current_ratings):
         if team == soe_champ: phase_bonus += 1.0
         if team == sb_champ:  phase_bonus += 3.0
         
-        if team in BOTTOM_8: phase_bonus *= 1.5
+        # 4. Double Bonus (League + Cup)
+        if actual_rank == 1 and team == cup_champ:
+            phase_bonus += 1.5
+            
         raw_delta += phase_bonus
         
-        # 4. Champion Floor
+        # 5. Champion Floor
         if is_champion and raw_delta < 0.5:
             raw_delta = 0.5
             
         clamped_delta = clamp(raw_delta, -4.0, 4.0)
         
-        # 5. Mean Reversion (5% Gravity)
-        # Current + Delta pulls the current rating. But the 5% gravity pulls it back toward Base.
-        # Math: (Current + Delta) * 0.95 + (Base) * 0.05
-        new_overall = (current_rating + clamped_delta) * 0.95 + (base_rating * 0.05)
+        # 6. Cumulative Addition (No Gravity, No Anchor)
+        new_overall = clamp(current_rating + clamped_delta, 40.0, 99.0)
         
-        actual_shift = new_overall - current_rating
-        final_deltas[team] = actual_shift
-        
-        # Final safety clamps
-        new_overall = clamp(new_overall, 40.0, 99.0)
         actual_shift = new_overall - current_rating
         final_deltas[team] = actual_shift
         
