@@ -167,12 +167,12 @@ def compute_league_table(results, tiebreak_rng):
     return ranked, table
 
 # ============================================================
-# 3. RATING EVOLUTION (TIERED MODEL - OPTION 1)
+# 3. RATING EVOLUTION (ZERO-SUM TIERED MODEL)
 # ============================================================
 def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, pre_ratings, rng):
-    new_ratings = {}
-    deltas = {}
+    raw_deltas = {}
     
+    # Step 1: Calculate Raw Deltas
     for rank_idx, team in enumerate(ranked):
         rank = rank_idx + 1
         delta = 0.0
@@ -181,38 +181,74 @@ def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, pre_ratings, rng):
         elif rank <= 24: tier = 2
         else: tier = 3
         
-        expected_rank = 4.5 if tier == 1 else (16.0 if tier == 2 else 28.0)
-        delta += (expected_rank - rank) * 0.15
+        # Expected rank is the center of the tier
+        expected_rank = 4.5 if tier == 1 else (16.5 if tier == 2 else 28.5)
         
+        # 0.20 points per rank above/below expectation
+        delta += (expected_rank - rank) * 0.20
+        
+        # Phase Bonuses
         base_bonus = 0.0
         if team == ranked[0]: base_bonus += 1.5
         if team == cup_champ: base_bonus += 1.0
         if team == soe_champ: base_bonus += 1.0
         if team == sb_champ:  base_bonus += 2.0
         
+        # Tier multipliers
         mult = 0.6 if tier == 1 else (1.0 if tier == 2 else 1.6)
         delta += base_bonus * mult
         
+        # Floor for bottom tier
         if tier == 3 and delta < 0:
             delta = 0.0
             
+        # Hard Cap per season (Max +3 / -3)
         delta = clamp(delta, -3.0, 3.0)
+        raw_deltas[team] = delta
+
+    # Step 2: Apply the actual rating caps
+    actual_deltas = {}
+    for team in TEAMS:
+        current_rating = pre_ratings[team].Overall
+        raw = raw_deltas[team]
         
+        # Calculate new rating and cap it at 99/40
+        new_rating = clamp(current_rating + raw, 40.0, 99.0)
+        
+        # The actual delta is the difference between the capped new rating and current
+        actual_deltas[team] = new_rating - current_rating
+
+    # Step 3: Global Mean Preservation (Zero-Sum)
+    # Calculate the average delta across all teams
+    league_avg_delta = sum(actual_deltas.values()) / len(actual_deltas)
+    
+    # Step 4: Apply zero-sum and final noise
+    final_ratings = {}
+    final_deltas = {}
+    
+    for team in TEAMS:
+        # Subtract average to enforce zero-sum
+        balanced_delta = actual_deltas[team] - league_avg_delta
+        
+        # Add tiny noise
         noise = rng.next_float() * 0.4 - 0.2
-        final_delta = delta + noise
-        deltas[team] = final_delta
+        final_delta = balanced_delta + noise
         
+        # Apply final change
         new_overall = clamp(pre_ratings[team].Overall + final_delta, 40.0, 99.0)
         
-        diff = new_overall - pre_ratings[team].Overall
-        new_ratings[team] = Ratings(
-            OFF=clamp(pre_ratings[team].OFF + diff, 40, 99),
-            DEF=clamp(pre_ratings[team].DEF + diff, 40, 99),
-            SPT=clamp(pre_ratings[team].SPT + diff, 40, 99),
+        # Record the *actual* final change after all clamping
+        recorded_delta = new_overall - pre_ratings[team].Overall
+        final_deltas[team] = recorded_delta
+        
+        final_ratings[team] = Ratings(
+            OFF=clamp(pre_ratings[team].OFF + recorded_delta, 40, 99),
+            DEF=clamp(pre_ratings[team].DEF + recorded_delta, 40, 99),
+            SPT=clamp(pre_ratings[team].SPT + recorded_delta, 40, 99),
             Overall=new_overall
         )
         
-    return new_ratings, deltas
+    return final_ratings, final_deltas
 
 # ============================================================
 # 4. STREAMLIT UI
@@ -220,7 +256,6 @@ def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, pre_ratings, rng):
 st.set_page_config(page_title="LCT Evolving Engine", page_icon="🏈", layout="wide")
 st.title("🏈 LCT Evolving Engine")
 
-# Generate a random master seed for this session, unless one exists
 if 'master_seed' not in st.session_state:
     st.session_state.master_seed = random.randint(1, 999999)
     
@@ -238,7 +273,6 @@ except Exception as e:
 season = st.session_state.season
 current_ratings = st.session_state.ratings
 
-# Sidebar
 with st.sidebar:
     st.header("Career Settings")
     st.info(f"**Master Seed:** `{st.session_state.master_seed}`")
@@ -251,6 +285,12 @@ with st.sidebar:
         st.rerun()
         
     st.markdown("---")
+    
+    # Calculate league average
+    avg_overall = sum(r.Overall for r in current_ratings.values()) / 32
+    st.metric("League Average Rating", f"{avg_overall:.2f}")
+    st.caption("(Starts at ~82.0 and should stay there)")
+    
     st.subheader(f"Ratings (Start of Season {season})")
     df_ratings = pd.DataFrame([{"Team": k, "Overall": round(v.Overall, 1)} for k, v in current_ratings.items()])
     df_ratings = df_ratings.sort_values("Overall", ascending=False)
@@ -258,10 +298,8 @@ with st.sidebar:
 
 st.header(f"Season {season}")
 
-# Run Simulation Button
 if st.button("▶️ Simulate Season", type="primary"):
     with st.spinner("Simulating League..."):
-        # Use the session's master seed + the current season to ensure unique results per season
         run_seed = st.session_state.master_seed + season
         subs = SubStreams(run_seed)
         rng = subs.get("ratings")
@@ -320,9 +358,6 @@ if st.session_state.history:
         })
     st.dataframe(pd.DataFrame(df_final), hide_index=True, use_container_width=True)
 
-# ---------------------------------------------------------
-# NEW: Rating History Matrix
-# ---------------------------------------------------------
 if st.session_state.history:
     st.markdown("---")
     st.subheader("📊 Rating History Matrix (Delta per Season)")
