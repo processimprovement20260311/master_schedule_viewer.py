@@ -266,7 +266,7 @@ def sim_playoffs(ranked, cup_champ, soe_champ, subs, ratings):
     for i, x in enumerate(available[:league_slots]): seeds[wc_seed + 1 + i] = x
     
     wc_pool = [x for x in ranked if x not in seeds.values()]
-    wc_rng = subs.get("ratings")
+    wc_rng = subs.get("playoff_games")
     seeds[wc_seed] = wc_pool[wc_rng.next_int(0, len(wc_pool)-1)]
 
     pairs = ([(3+i, 14-i) for i in range(6)] if fmt == "14-Team" else [(2+i, 13-i) for i in range(6)])
