@@ -244,7 +244,7 @@ def sim_soe(subs, ratings):
         else:
             ot = sim_game(t2, t1, "home", True, subs, "soe_r32", ratings)
             w = ot["winner"]
-            a1 += " (OT)"
+            a1 = str(a1) + " (OT)"
             
         return {"winner": w, "matchup": f"{t1} vs {t2}", "aggregate": f"{a1}-{a2}"}
 
