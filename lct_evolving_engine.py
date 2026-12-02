@@ -89,7 +89,6 @@ def load_master_schedule(filepath="masterschedule.json"):
 def sim_game(home, away, venue, must_win, subs, comp_name, ratings):
     rng = subs.get("league_games")
     
-    # Simple weather logic (always Clear for now to keep it clean)
     weather = "Clear"
     hr_orig = ratings[home]; ar_orig = ratings[away]
     
@@ -219,7 +218,6 @@ def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, pre_ratings, rng):
 # ============================================================
 st.set_page_config(page_title="LCT Evolving Engine", page_icon="🏈", layout="wide")
 st.title("🏈 LCT Evolving Engine")
-st.caption("Mode 10: Persistent Season Simulation with Rating Evolution")
 
 if 'season' not in st.session_state:
     st.session_state.season = 1
@@ -240,7 +238,7 @@ st.header(f"Season {season}")
 # Sidebar: Ratings
 with st.sidebar:
     st.subheader(f"Ratings (Start of Season {season})")
-    df_ratings = pd.DataFrame([{"Team": k, "Overall": round(v.Overall, 1), "OFF": round(v.OFF, 1), "DEF": round(v.DEF, 1), "SPT": round(v.SPT, 1)} for k, v in current_ratings.items()])
+    df_ratings = pd.DataFrame([{"Team": k, "Overall": round(v.Overall, 1)} for k, v in current_ratings.items()])
     df_ratings = df_ratings.sort_values("Overall", ascending=False)
     st.dataframe(df_ratings, hide_index=True, use_container_width=True)
 
@@ -251,11 +249,9 @@ if st.button("▶️ Simulate Season", type="primary"):
         subs = SubStreams(run_seed)
         rng = subs.get("ratings")
         
-        # Infinite Schedule Loop (Season 32 uses Season 1)
         sched_key = str(((season - 1) % 31) + 1)
         season_sched = master_schedule[sched_key]
         
-        # 1. Simulate League
         league_results = []
         for g in season_sched:
             res = sim_game(g["home"], g["away"], g["venue"], False, subs, "league", current_ratings)
@@ -263,15 +259,12 @@ if st.button("▶️ Simulate Season", type="primary"):
             
         ranked, table = compute_league_table(league_results, subs.get("league_games"))
         
-        # 2. Mock other comps
         cup_champ = TEAMS[int(rng.next_int(0, 31))]
         soe_champ = TEAMS[int(rng.next_int(0, 31))]
         sb_champ = TEAMS[int(rng.next_int(0, 31))]
         
-        # 3. Evolve Ratings
         new_ratings, deltas = evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, current_ratings, rng)
         
-        # Save History
         st.session_state.history.append({
             "Season": season,
             "League Champ": ranked[0],
@@ -283,12 +276,10 @@ if st.button("▶️ Simulate Season", type="primary"):
             "Table": table
         })
         
-        # Advance Season
         st.session_state.ratings = new_ratings
         st.session_state.season += 1
         st.rerun()
 
-# Display Results right under the button
 if st.session_state.history:
     last_s = st.session_state.history[-1]
     st.subheader(f"Season {last_s['Season']} Results")
@@ -312,8 +303,29 @@ if st.session_state.history:
         })
     st.dataframe(pd.DataFrame(df_final), hide_index=True, use_container_width=True)
 
-# History Overview
-if len(st.session_state.history) > 1:
-    st.subheader("Season-by-Season History")
-    hist_rows = [{"Season": h["Season"], "League Champ": h["League Champ"], "Cup Champ": h["Cup Champ"], "SB Champ": h["SB Champ"]} for h in st.session_state.history]
-    st.dataframe(pd.DataFrame(hist_rows), hide_index=True, use_container_width=True)
+# ---------------------------------------------------------
+# NEW: Rating History Matrix
+# ---------------------------------------------------------
+if st.session_state.history:
+    st.markdown("---")
+    st.subheader("📊 Rating History Matrix (Delta per Season)")
+    
+    matrix_data = []
+    for team in TEAMS:
+        row = {"Team": team}
+        total_change = 0.0
+        for h in st.session_state.history:
+            delta = h["Deltas"].get(team, 0.0)
+            # Format to 2 decimals, add + sign for positive numbers
+            val_str = f"{delta:+.2f}" if delta != 0 else "0"
+            row[f"S{h['Season']}"] = val_str
+            total_change += delta
+        row["Total"] = f"{total_change:+.2f}"
+        matrix_data.append(row)
+        
+    df_matrix = pd.DataFrame(matrix_data)
+    
+    # Sort alphabetically by team name for easy reading
+    df_matrix = df_matrix.sort_values("Team")
+    
+    st.dataframe(df_matrix, hide_index=True, use_container_width=True)
