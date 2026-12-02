@@ -312,15 +312,18 @@ def sim_playoffs(ranked, cup_champ, soe_champ, subs, ratings):
     }
 
 # ============================================================
-# 4. RATING EVOLUTION
+# 4. RATING EVOLUTION (CUMULATIVE)
 # ============================================================
-def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ):
+def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, current_ratings):
     final_ratings = {}
     final_deltas = {}
     
     for rank_idx, team in enumerate(ranked):
         actual_rank = rank_idx + 1
-        base_rating = BASE_RATINGS[team].Overall
+        
+        # Use the CURRENT rating, not the base rating
+        current_rating = current_ratings[team].Overall
+        
         expected_rank = EXPECTED_RANKS[team]
         
         adjustment = 0.0
@@ -354,13 +357,14 @@ def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ):
         clamped_adj = clamp(adjustment, -4.0, 4.0)
         final_deltas[team] = clamped_adj
         
-        new_overall = clamp(base_rating + clamped_adj, 40.0, 99.0)
-        actual_shift = new_overall - base_rating
+        # 5. Compounding Logic (Current + Delta)
+        new_overall = clamp(current_rating + clamped_adj, 40.0, 99.0)
+        actual_shift = new_overall - current_rating
         
         final_ratings[team] = Ratings(
-            OFF=clamp(BASE_RATINGS[team].OFF + actual_shift, 40, 99),
-            DEF=clamp(BASE_RATINGS[team].DEF + actual_shift, 40, 99),
-            SPT=clamp(BASE_RATINGS[team].SPT + actual_shift, 40, 99),
+            OFF=clamp(current_ratings[team].OFF + actual_shift, 40, 99),
+            DEF=clamp(current_ratings[team].DEF + actual_shift, 40, 99),
+            SPT=clamp(current_ratings[team].SPT + actual_shift, 40, 99),
             Overall=new_overall
         )
         
@@ -430,7 +434,7 @@ with st.sidebar:
             po_data = sim_playoffs(ranked, cup_champ, soe_champ, subs, st.session_state.ratings)
             sb_champ = po_data["Super Bowl"][0]["winner"]
             
-            new_ratings, deltas = evolve_ratings(ranked, cup_champ, soe_champ, sb_champ)
+            new_ratings, deltas = evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, st.session_state.ratings)
             
             st.session_state.history.append({
                 "Season": season,
