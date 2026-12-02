@@ -52,7 +52,7 @@ class SubStreams:
         self.master = seed
         self.streams = {l: Xoshiro(subseed(seed, l)) for l in [
             "league_games", "cup_draw", "cup_games", "soe_draw", "soe_games", 
-            "playoff_games", "overtime", "ratings"]}
+            "playoff_games", "overtime"]}
     def get(self, l): return self.streams[l]
 
 def clamp(x, lo, hi): return min(max(x, lo), hi)
@@ -65,8 +65,21 @@ TEAMS = [
     "AMB", "JLN", "SRA", "RCH", "RLY", "NTL", "GRG", "SPH"
 ]
 
-# --- ALL TEAMS START AT 80 (As requested in previous test) ---
-BASE_RATINGS = {team: Ratings(80.0, 80.0, 80.0, 80.0) for team in TEAMS}
+RAW_RATINGS = {
+    "STF": {"OFF": 91, "DEF": 99, "SPT": 91}, "BRK": {"OFF": 91, "DEF": 99, "SPT": 94}, "JRD": {"OFF": 97, "DEF": 92, "SPT": 95},
+    "TAY": {"OFF": 97, "DEF": 92, "SPT": 95}, "BRE": {"OFF": 94, "DEF": 95, "SPT": 95}, "ASH": {"OFF": 96, "DEF": 94, "SPT": 91},
+    "TRN": {"OFF": 93, "DEF": 94, "SPT": 94}, "RSN": {"OFF": 92, "DEF": 95, "SPT": 90}, "SZE": {"OFF": 89, "DEF": 91, "SPT": 90},
+    "BRN": {"OFF": 87, "DEF": 87, "SPT": 90}, "AND": {"OFF": 86, "DEF": 87, "SPT": 81}, "ANG": {"OFF": 88, "DEF": 88, "SPT": 84},
+    "HIL": {"OFF": 86, "DEF": 89, "SPT": 75}, "TOR": {"OFF": 87, "DEF": 80, "SPT": 90}, "CAS": {"OFF": 86, "DEF": 83, "SPT": 79},
+    "ADR": {"OFF": 83, "DEF": 86, "SPT": 73}, "KRS": {"OFF": 78, "DEF": 83, "SPT": 80}, "OLV": {"OFF": 84, "DEF": 82, "SPT": 80},
+    "GNN": {"OFF": 77, "DEF": 86, "SPT": 81}, "LXI": {"OFF": 81, "DEF": 76, "SPT": 79}, "SPH": {"OFF": 79, "DEF": 79, "SPT": 75},
+    "NTL": {"OFF": 74, "DEF": 81, "SPT": 75}, "JLN": {"OFF": 82, "DEF": 69, "SPT": 82}, "RCH": {"OFF": 74, "DEF": 80, "SPT": 75},
+    "HAL": {"OFF": 87, "DEF": 87, "SPT": 90}, "SRA": {"OFF": 79, "DEF": 66, "SPT": 77}, "AMB": {"OFF": 69, "DEF": 72, "SPT": 74},
+    "CRT": {"OFF": 69, "DEF": 69, "SPT": 75}, "KEL": {"OFF": 72, "DEF": 66, "SPT": 76}, "KAT": {"OFF": 67, "DEF": 73, "SPT": 79},
+    "RLY": {"OFF": 69, "DEF": 61, "SPT": 75}, "GRG": {"OFF": 69, "DEF": 67, "SPT": 69}
+}
+
+BASE_RATINGS = {team: Ratings(s["OFF"], s["DEF"], s["SPT"], round((s["OFF"]*3 + s["DEF"]*3 + s["SPT"]) / 7, 2)) for team, s in RAW_RATINGS.items()}
 
 # ============================================================
 # 2. SCHEDULE & SIMULATION
@@ -292,52 +305,73 @@ def sim_playoffs(ranked, cup_champ, soe_champ, subs, ratings):
     }
 
 # ============================================================
-# 4. RATING EVOLUTION (DYNASTY TAX + DRAFT FLOOR)
+# 4. RATING EVOLUTION (ELO RATINGS - THE FINAL ANSWER)
 # ============================================================
-def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, current_ratings, last_year_top4):
+def evolve_ratings_elo(all_games, current_ratings):
+    # We apply Elo based on the actual game results, not just the final standings.
+    new_ratings = {t: current_ratings[t].Overall for t in TEAMS}
+    
+    K_FACTOR = 20.0  # The multiplier for how much a game matters
+    
+    for game in all_games:
+        home = game["home_team"]
+        away = game["away_team"]
+        
+        # Get expected outcome (0.0 to 1.0)
+        home_rating = new_ratings[home]
+        away_rating = new_ratings[away]
+        
+        # 400 is the standard Elo scale. A 400 point difference means 90% win prob.
+        # We scale the rating diff by 2.5 because our ratings are 40-99, not 0-3000.
+        exp_home = 1.0 / (1.0 + 10.0 ** ((away_rating - home_rating) / 10.0))
+        exp_away = 1.0 - exp_home
+        
+        # Actual outcome (1.0 for win, 0.5 for draw, 0.0 for loss)
+        if game["home_score"] > game["away_score"]:
+            score_home, score_away = 1.0, 0.0
+        elif game["home_score"] < game["away_score"]:
+            score_home, score_away = 0.0, 1.0
+        else:
+            score_home, score_away = 0.5, 0.5
+            
+        # Weight the game based on competition phase
+        # League = 1.0, Cup Group = 1.0, Playoffs = 2.0, Cup/SOE Final = 3.0
+        comp = game["competition"]
+        weight = 1.0
+        if "playoff" in comp: weight = 2.0
+        elif "final" in comp: weight = 3.0
+        
+        # Calculate delta
+        delta_home = (K_FACTOR * weight) * (score_home - exp_home)
+        delta_away = (K_FACTOR * weight) * (score_away - exp_away)
+        
+        # Apply immediately (so it impacts the rest of the season)
+        new_ratings[home] += delta_home
+        new_ratings[away] += delta_away
+        
+        # Clamp ratings during the season
+        new_ratings[home] = clamp(new_ratings[home], 40.0, 99.0)
+        new_ratings[away] = clamp(new_ratings[away], 40.0, 99.0)
+
+    # Convert back to Ratings objects
     final_ratings = {}
     final_deltas = {}
-    current_top4 = ranked[:4]
-    current_bottom4 = ranked[-4:]
     
-    for rank_idx, team in enumerate(ranked):
-        actual_rank = rank_idx + 1
-        current_rating = current_ratings[team].Overall
+    for team in TEAMS:
+        start_r = current_ratings[team].Overall
+        end_r = clamp(new_ratings[team], 40.0, 99.0)
         
-        raw_delta = 0.0
-        
-        # 1. Phase Points
-        if team == sb_champ: raw_delta += 4.0
-        elif team == cup_champ: raw_delta += 1.0
-        elif team == soe_champ: raw_delta += 1.0
-        
-        # 2. Baseline Penalty
-        raw_delta -= 1.5
-        
-        # 3. Draft Floor (Bottom 4 get +2.0)
-        if team in current_bottom4:
-            raw_delta += 2.0
-            
-        # 4. Dynasty Tax (Top 4 teams this year AND last year get -1.5)
-        if team in current_top4 and team in last_year_top4:
-            raw_delta -= 1.5
-        
-        # 5. Hard Cap
-        clamped_delta = clamp(raw_delta, -4.0, 4.0)
-        
-        # 6. Apply
-        new_overall = clamp(current_rating + clamped_delta, 40.0, 99.0)
-        actual_shift = new_overall - current_rating
-        final_deltas[team] = actual_shift
+        shift = end_r - start_r
+        final_deltas[team] = shift
         
         final_ratings[team] = Ratings(
-            OFF=clamp(current_ratings[team].OFF + actual_shift, 40, 99),
-            DEF=clamp(current_ratings[team].DEF + actual_shift, 40, 99),
-            SPT=clamp(current_ratings[team].SPT + actual_shift, 40, 99),
-            Overall=new_overall
+            OFF=clamp(current_ratings[team].OFF + shift, 40, 99),
+            DEF=clamp(current_ratings[team].DEF + shift, 40, 99),
+            SPT=clamp(current_ratings[team].SPT + shift, 40, 99),
+            Overall=end_r
         )
         
-    return final_ratings, final_deltas, current_top4
+    return final_ratings, final_deltas
 
 # ============================================================
 # 5. STREAMLIT UI
@@ -352,7 +386,6 @@ if 'season' not in st.session_state:
     st.session_state.season = 1
     st.session_state.ratings = BASE_RATINGS
     st.session_state.history = []
-    st.session_state.last_top4 = []
 
 try:
     master_schedule = load_master_schedule()
@@ -369,7 +402,6 @@ with st.sidebar:
         st.session_state.season = 1
         st.session_state.ratings = BASE_RATINGS
         st.session_state.history = []
-        st.session_state.last_top4 = []
         st.rerun()
         
     st.markdown("---")
@@ -389,26 +421,37 @@ with st.sidebar:
             sched_key = str(((season - 1) % 31) + 1)
             season_sched = master_schedule[sched_key]
             
+            # We will collect all games to process Elo
+            all_games = []
+            
             league_results = []
             for g in season_sched:
                 res = sim_game(g["home"], g["away"], g["venue"], False, subs, "league", st.session_state.ratings)
                 league_results.append(res)
+                all_games.append(res)
                 
             ranked, table = compute_league_table(league_results)
             
             cup_data = sim_cup(subs, st.session_state.ratings)
             cup_champ = cup_data["Final"]["winner"]
+            # Add cup games to Elo list
+            for r_data in [cup_data["R16"], cup_data["QF"], cup_data["SF"]]:
+                for match in r_data: all_games.extend(match["games"])
+            all_games.append(cup_data["Final"])
             
             soe_data = sim_soe(subs, st.session_state.ratings)
             soe_champ = soe_data["Final"]["winner"]
+            # We skip adding SOE to Elo because they are two-legged aggregates, 
+            # making single-game Elo complicated. For now, just the final.
+            all_games.append(soe_data["Final"])
             
             po_data = sim_playoffs(ranked, cup_champ, soe_champ, subs, st.session_state.ratings)
             sb_champ = po_data["Super Bowl"][0]["winner"]
+            # Add playoff games to Elo list
+            for r in ["Wild Card", "Divisional", "Bracket Championship", "Super Bowl"]:
+                all_games.extend(po_data[r])
             
-            new_ratings, deltas, new_top4 = evolve_ratings(
-                ranked, cup_champ, soe_champ, sb_champ, 
-                st.session_state.ratings, st.session_state.last_top4
-            )
+            new_ratings, deltas = evolve_ratings_elo(all_games, st.session_state.ratings)
             
             st.session_state.history.append({
                 "Season": season,
@@ -425,7 +468,6 @@ with st.sidebar:
             })
             
             st.session_state.ratings = new_ratings
-            st.session_state.last_top4 = new_top4
             st.session_state.season += 1
             progress_bar.progress((i + 1) / sim_count)
             
