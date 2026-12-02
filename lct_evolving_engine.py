@@ -312,7 +312,7 @@ def sim_playoffs(ranked, cup_champ, soe_champ, subs, ratings):
     }
 
 # ============================================================
-# 4. RATING EVOLUTION (CUMULATIVE)
+# 4. RATING EVOLUTION (PERCENTAGE-OF-THE-GAP)
 # ============================================================
 def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, current_ratings):
     final_ratings = {}
@@ -320,51 +320,60 @@ def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, current_ratings):
     
     for rank_idx, team in enumerate(ranked):
         actual_rank = rank_idx + 1
-        
-        # Use the CURRENT rating, not the base rating
         current_rating = current_ratings[team].Overall
-        
         expected_rank = EXPECTED_RANKS[team]
         
-        adjustment = 0.0
+        raw_delta = 0.0
         
         # 1. Standings Reward
-        if actual_rank == 1: adjustment += 1.5
-        elif actual_rank == 2: adjustment += 1.0
-        elif actual_rank == 3: adjustment += 0.75
-        elif actual_rank <= 10: adjustment += 0.25
+        if actual_rank == 1: raw_delta += 1.5
+        elif actual_rank == 2: raw_delta += 1.0
+        elif actual_rank == 3: raw_delta += 0.75
+        elif actual_rank <= 10: raw_delta += 0.25
         
-        # 2. Expectation Bonus (with penalty cap for champions)
+        # 2. Expectation Bonus
         expectation_delta = (expected_rank - actual_rank) * 0.15
         is_champion = (team == cup_champ or team == soe_champ or team == sb_champ)
         if is_champion and expectation_delta < -1.5:
             expectation_delta = -1.5
-        adjustment += expectation_delta
+        raw_delta += expectation_delta
         
         # 3. Phase Bonuses
         phase_bonus = 0.0
         if team == cup_champ: phase_bonus += 1.0
         if team == soe_champ: phase_bonus += 1.0
         if team == sb_champ:  phase_bonus += 3.0
-        
         if team in BOTTOM_8: phase_bonus *= 1.5
-        adjustment += phase_bonus
+        raw_delta += phase_bonus
         
         # 4. Champion Floor
-        if is_champion and adjustment < 0.5:
-            adjustment = 0.5
+        if is_champion and raw_delta < 0.5:
+            raw_delta = 0.5
             
-        clamped_adj = clamp(adjustment, -4.0, 4.0)
-        final_deltas[team] = clamped_adj
+        # 5. Percentage-of-the-Gap Math
+        if raw_delta > 0:
+            room_available = 99.0 - current_rating
+            # raw_delta of 4.0 = 40% of the room available
+            percent_growth = raw_delta / 10.0
+            actual_shift = room_available * percent_growth
+        elif raw_delta < 0:
+            room_available = current_rating - 40.0
+            # raw_delta of -4.0 = -40% of the room available
+            percent_decay = raw_delta / 10.0
+            actual_shift = room_available * percent_decay
+        else:
+            actual_shift = 0.0
+            
+        final_deltas[team] = actual_shift
         
-        # 5. Compounding Logic (Current + Delta)
-        new_overall = clamp(current_rating + clamped_adj, 40.0, 99.0)
-        actual_shift = new_overall - current_rating
+        new_overall = clamp(current_rating + actual_shift, 40.0, 99.0)
         
+        # Final safety clamp on components
+        actual_diff = new_overall - current_rating
         final_ratings[team] = Ratings(
-            OFF=clamp(current_ratings[team].OFF + actual_shift, 40, 99),
-            DEF=clamp(current_ratings[team].DEF + actual_shift, 40, 99),
-            SPT=clamp(current_ratings[team].SPT + actual_shift, 40, 99),
+            OFF=clamp(current_ratings[team].OFF + actual_diff, 40, 99),
+            DEF=clamp(current_ratings[team].DEF + actual_diff, 40, 99),
+            SPT=clamp(current_ratings[team].SPT + actual_diff, 40, 99),
             Overall=new_overall
         )
         
