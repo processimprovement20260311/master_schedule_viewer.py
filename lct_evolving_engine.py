@@ -320,21 +320,32 @@ def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ):
         
         adjustment = 0.0
         
+        # 1. Standings Reward
         if actual_rank == 1: adjustment += 1.5
         elif actual_rank == 2: adjustment += 1.0
         elif actual_rank == 3: adjustment += 0.75
         elif actual_rank <= 10: adjustment += 0.25
         
-        adjustment += (expected_rank - actual_rank) * 0.15
+        # 2. Expectation Bonus (with penalty cap for champions)
+        expectation_delta = (expected_rank - actual_rank) * 0.15
+        is_champion = (team == cup_champ or team == soe_champ or team == sb_champ)
+        if is_champion and expectation_delta < -1.5:
+            expectation_delta = -1.5
+        adjustment += expectation_delta
         
+        # 3. Phase Bonuses
         phase_bonus = 0.0
-        if team == cup_champ: phase_bonus += 0.75
-        if team == soe_champ: phase_bonus += 0.75
-        if team == sb_champ:  phase_bonus += 1.5
+        if team == cup_champ: phase_bonus += 1.0
+        if team == soe_champ: phase_bonus += 1.0
+        if team == sb_champ:  phase_bonus += 3.0 # Boosted Super Bowl bonus
         
         if team in BOTTOM_8: phase_bonus *= 1.5
         adjustment += phase_bonus
         
+        # 4. Champion Floor (Winning a ring guarantees a positive net change)
+        if is_champion and adjustment < 0.5:
+            adjustment = 0.5
+            
         clamped_adj = clamp(adjustment, -4.0, 4.0)
         final_deltas[team] = clamped_adj
         
@@ -533,7 +544,9 @@ else:
             cup_wins = sum(1 for h in st.session_state.history if h["Cup Champ"] == team)
             soe_wins = sum(1 for h in st.session_state.history if h["SOE Champ"] == team)
             league_wins = sum(1 for h in st.session_state.history if h["League Champ"] == team)
-            total_titles = sb_wins + cup_wins + soe_wins
+            
+            # FIXED: League 1st place now counts toward Total Championships for ROI
+            total_titles = sb_wins + cup_wins + soe_wins + league_wins 
             
             base_r = BASE_RATINGS[team].Overall
             final_r = st.session_state.ratings[team].Overall
@@ -563,7 +576,6 @@ else:
         st.write("Export your simulation history to share with colleagues.")
         
         if st.button("Generate CSV ZIP File"):
-            # Create DataFrames
             df_summary = pd.DataFrame([{"Season": h["Season"], "League": h["League Champ"], "Cup": h["Cup Champ"], "SOE": h["SOE Champ"], "Super Bowl": h["SB Champ"]} for h in st.session_state.history])
             
             standings_rows = []
@@ -587,7 +599,6 @@ else:
                 ko_rows.append({"Season": h["Season"], "Phase": "SOE Final", "Away": sf["away_team"], "Away Score": sf["away_score"], "Home": sf["home_team"], "Home Score": sf["home_score"], "Winner": sf["winner"]})
             df_ko = pd.DataFrame(ko_rows)
             
-            # Create Zip in memory
             zip_buffer = io.BytesIO()
             with zipfile.ZipFile(zip_buffer, "a", zipfile.ZIP_DEFLATED) as zf:
                 zf.writestr("Season_Summary.csv", df_summary.to_csv(index=False))
