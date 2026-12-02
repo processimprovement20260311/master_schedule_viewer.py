@@ -312,7 +312,7 @@ def sim_playoffs(ranked, cup_champ, soe_champ, subs, ratings):
     }
 
 # ============================================================
-# 4. RATING EVOLUTION (PERCENTAGE-OF-THE-GAP)
+# 4. RATING EVOLUTION (MEAN REVERSION / GRAVITY)
 # ============================================================
 def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, current_ratings):
     final_ratings = {}
@@ -321,6 +321,7 @@ def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, current_ratings):
     for rank_idx, team in enumerate(ranked):
         actual_rank = rank_idx + 1
         current_rating = current_ratings[team].Overall
+        base_rating = BASE_RATINGS[team].Overall
         expected_rank = EXPECTED_RANKS[team]
         
         raw_delta = 0.0
@@ -343,6 +344,7 @@ def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, current_ratings):
         if team == cup_champ: phase_bonus += 1.0
         if team == soe_champ: phase_bonus += 1.0
         if team == sb_champ:  phase_bonus += 3.0
+        
         if team in BOTTOM_8: phase_bonus *= 1.5
         raw_delta += phase_bonus
         
@@ -350,30 +352,25 @@ def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, current_ratings):
         if is_champion and raw_delta < 0.5:
             raw_delta = 0.5
             
-        # 5. Percentage-of-the-Gap Math
-        if raw_delta > 0:
-            room_available = 99.0 - current_rating
-            # raw_delta of 4.0 = 40% of the room available
-            percent_growth = raw_delta / 10.0
-            actual_shift = room_available * percent_growth
-        elif raw_delta < 0:
-            room_available = current_rating - 40.0
-            # raw_delta of -4.0 = -40% of the room available
-            percent_decay = raw_delta / 10.0
-            actual_shift = room_available * percent_decay
-        else:
-            actual_shift = 0.0
-            
+        clamped_delta = clamp(raw_delta, -4.0, 4.0)
+        
+        # 5. Mean Reversion (5% Gravity)
+        # Current + Delta pulls the current rating. But the 5% gravity pulls it back toward Base.
+        # Math: (Current + Delta) * 0.95 + (Base) * 0.05
+        new_overall = (current_rating + clamped_delta) * 0.95 + (base_rating * 0.05)
+        
+        actual_shift = new_overall - current_rating
         final_deltas[team] = actual_shift
         
-        new_overall = clamp(current_rating + actual_shift, 40.0, 99.0)
+        # Final safety clamps
+        new_overall = clamp(new_overall, 40.0, 99.0)
+        actual_shift = new_overall - current_rating
+        final_deltas[team] = actual_shift
         
-        # Final safety clamp on components
-        actual_diff = new_overall - current_rating
         final_ratings[team] = Ratings(
-            OFF=clamp(current_ratings[team].OFF + actual_diff, 40, 99),
-            DEF=clamp(current_ratings[team].DEF + actual_diff, 40, 99),
-            SPT=clamp(current_ratings[team].SPT + actual_diff, 40, 99),
+            OFF=clamp(current_ratings[team].OFF + actual_shift, 40, 99),
+            DEF=clamp(current_ratings[team].DEF + actual_shift, 40, 99),
+            SPT=clamp(current_ratings[team].SPT + actual_shift, 40, 99),
             Overall=new_overall
         )
         
