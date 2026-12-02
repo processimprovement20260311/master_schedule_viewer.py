@@ -65,7 +65,7 @@ TEAMS = [
     "AMB", "JLN", "SRA", "RCH", "RLY", "NTL", "GRG", "SPH"
 ]
 
-# --- EXPERIMENT: ALL TEAMS START AT 80 ---
+# --- ALL TEAMS START AT 80 (As requested in previous test) ---
 BASE_RATINGS = {team: Ratings(80.0, 80.0, 80.0, 80.0) for team in TEAMS}
 
 # ============================================================
@@ -292,36 +292,40 @@ def sim_playoffs(ranked, cup_champ, soe_champ, subs, ratings):
     }
 
 # ============================================================
-# 4. RATING EVOLUTION (PROGRESSIVE PHASE MULTIPLIER)
+# 4. RATING EVOLUTION (DYNASTY TAX + DRAFT FLOOR)
 # ============================================================
-def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, current_ratings):
+def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, current_ratings, last_year_top4):
     final_ratings = {}
     final_deltas = {}
+    current_top4 = ranked[:4]
+    current_bottom4 = ranked[-4:]
     
     for rank_idx, team in enumerate(ranked):
         actual_rank = rank_idx + 1
         current_rating = current_ratings[team].Overall
         
+        raw_delta = 0.0
+        
         # 1. Phase Points
-        if team == sb_champ: phase_pts = 10.0
-        elif team == cup_champ: phase_pts = 5.0
-        elif team == soe_champ: phase_pts = 5.0
-        elif actual_rank == 1: phase_pts = 3.0
-        elif actual_rank <= 14: phase_pts = 2.0
-        else: phase_pts = 0.0
+        if team == sb_champ: raw_delta += 4.0
+        elif team == cup_champ: raw_delta += 1.0
+        elif team == soe_champ: raw_delta += 1.0
         
         # 2. Baseline Penalty
-        raw_delta = (phase_pts - 3.0) * 0.5
+        raw_delta -= 1.5
         
-        # 3. Dynamic Floor (Anti-Death Spiral)
-        if raw_delta < 0 and current_rating < 60:
-            floor_factor = (current_rating - 40) / 20.0
-            raw_delta = raw_delta * clamp(floor_factor, 0.0, 1.0)
+        # 3. Draft Floor (Bottom 4 get +2.0)
+        if team in current_bottom4:
+            raw_delta += 2.0
+            
+        # 4. Dynasty Tax (Top 4 teams this year AND last year get -1.5)
+        if team in current_top4 and team in last_year_top4:
+            raw_delta -= 1.5
         
-        # 4. Hard Cap
+        # 5. Hard Cap
         clamped_delta = clamp(raw_delta, -4.0, 4.0)
         
-        # 5. Apply
+        # 6. Apply
         new_overall = clamp(current_rating + clamped_delta, 40.0, 99.0)
         actual_shift = new_overall - current_rating
         final_deltas[team] = actual_shift
@@ -333,7 +337,7 @@ def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, current_ratings):
             Overall=new_overall
         )
         
-    return final_ratings, final_deltas
+    return final_ratings, final_deltas, current_top4
 
 # ============================================================
 # 5. STREAMLIT UI
@@ -348,6 +352,7 @@ if 'season' not in st.session_state:
     st.session_state.season = 1
     st.session_state.ratings = BASE_RATINGS
     st.session_state.history = []
+    st.session_state.last_top4 = []
 
 try:
     master_schedule = load_master_schedule()
@@ -364,6 +369,7 @@ with st.sidebar:
         st.session_state.season = 1
         st.session_state.ratings = BASE_RATINGS
         st.session_state.history = []
+        st.session_state.last_top4 = []
         st.rerun()
         
     st.markdown("---")
@@ -399,7 +405,10 @@ with st.sidebar:
             po_data = sim_playoffs(ranked, cup_champ, soe_champ, subs, st.session_state.ratings)
             sb_champ = po_data["Super Bowl"][0]["winner"]
             
-            new_ratings, deltas = evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, st.session_state.ratings)
+            new_ratings, deltas, new_top4 = evolve_ratings(
+                ranked, cup_champ, soe_champ, sb_champ, 
+                st.session_state.ratings, st.session_state.last_top4
+            )
             
             st.session_state.history.append({
                 "Season": season,
@@ -416,6 +425,7 @@ with st.sidebar:
             })
             
             st.session_state.ratings = new_ratings
+            st.session_state.last_top4 = new_top4
             st.session_state.season += 1
             progress_bar.progress((i + 1) / sim_count)
             
