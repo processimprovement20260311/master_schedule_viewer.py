@@ -2,6 +2,7 @@ import streamlit as st
 import pandas as pd
 import json
 import hashlib
+import random
 from dataclasses import dataclass
 from datetime import date, timedelta
 
@@ -219,6 +220,10 @@ def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, pre_ratings, rng):
 st.set_page_config(page_title="LCT Evolving Engine", page_icon="🏈", layout="wide")
 st.title("🏈 LCT Evolving Engine")
 
+# Generate a random master seed for this session, unless one exists
+if 'master_seed' not in st.session_state:
+    st.session_state.master_seed = random.randint(1, 999999)
+    
 if 'season' not in st.session_state:
     st.session_state.season = 1
     st.session_state.ratings = BASE_RATINGS
@@ -233,19 +238,31 @@ except Exception as e:
 season = st.session_state.season
 current_ratings = st.session_state.ratings
 
-st.header(f"Season {season}")
-
-# Sidebar: Ratings
+# Sidebar
 with st.sidebar:
+    st.header("Career Settings")
+    st.info(f"**Master Seed:** `{st.session_state.master_seed}`")
+    
+    if st.button("🔄 Start New Career", use_container_width=True):
+        st.session_state.master_seed = random.randint(1, 999999)
+        st.session_state.season = 1
+        st.session_state.ratings = BASE_RATINGS
+        st.session_state.history = []
+        st.rerun()
+        
+    st.markdown("---")
     st.subheader(f"Ratings (Start of Season {season})")
     df_ratings = pd.DataFrame([{"Team": k, "Overall": round(v.Overall, 1)} for k, v in current_ratings.items()])
     df_ratings = df_ratings.sort_values("Overall", ascending=False)
     st.dataframe(df_ratings, hide_index=True, use_container_width=True)
 
+st.header(f"Season {season}")
+
 # Run Simulation Button
 if st.button("▶️ Simulate Season", type="primary"):
     with st.spinner("Simulating League..."):
-        run_seed = 12345 + season
+        # Use the session's master seed + the current season to ensure unique results per season
+        run_seed = st.session_state.master_seed + season
         subs = SubStreams(run_seed)
         rng = subs.get("ratings")
         
@@ -316,7 +333,6 @@ if st.session_state.history:
         total_change = 0.0
         for h in st.session_state.history:
             delta = h["Deltas"].get(team, 0.0)
-            # Format to 2 decimals, add + sign for positive numbers
             val_str = f"{delta:+.2f}" if delta != 0 else "0"
             row[f"S{h['Season']}"] = val_str
             total_change += delta
@@ -324,8 +340,6 @@ if st.session_state.history:
         matrix_data.append(row)
         
     df_matrix = pd.DataFrame(matrix_data)
-    
-    # Sort alphabetically by team name for easy reading
     df_matrix = df_matrix.sort_values("Team")
     
     st.dataframe(df_matrix, hide_index=True, use_container_width=True)
