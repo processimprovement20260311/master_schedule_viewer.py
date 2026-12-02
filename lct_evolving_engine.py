@@ -214,12 +214,12 @@ def sim_cup(subs, ratings):
             wins[r["winner"]] += 1
             games.append(r)
         winner = hi if wins[hi] > wins[lo] else lo
-        return winner, f"{wins[hi]}-{wins[lo]}", games
+        return {"winner": winner, "matchup": f"{hi} vs {lo}", "series": f"{wins[hi]}-{wins[lo]}", "games": games}
 
     r16 = [play_bo7(seeds[i], seeds[15-i]) for i in range(8)]
-    qf = [play_bo7(r16[a][0], r16[b][0]) for a,b in [(0,7),(3,4),(1,6),(2,5)]]
-    sf = [play_bo7(qf[0][0], qf[1][0]), play_bo7(qf[2][0], qf[3][0])]
-    final = sim_game(sf[0][0], sf[1][0], "neutral", True, subs, "cup_final", ratings)
+    qf = [play_bo7(r16[a]["winner"], r16[b]["winner"]) for a,b in [(0,7),(3,4),(1,6),(2,5)]]
+    sf = [play_bo7(qf[0]["winner"], qf[1]["winner"]), play_bo7(qf[2]["winner"], qf[3]["winner"])]
+    final = sim_game(sf[0]["winner"], sf[1]["winner"], "neutral", True, subs, "cup_final", ratings)
     
     return {
         "Groups": group_standings,
@@ -238,16 +238,21 @@ def sim_soe(subs, ratings):
         r2 = sim_game(t2, t1, "home", False, subs, "soe_r32", ratings)
         a1 = r1["home_score"] + r2["away_score"]
         a2 = r1["away_score"] + r2["home_score"]
-        if a1 > a2: return t1, f"{a1}-{a2}"
-        if a2 > a1: return t2, f"{a1}-{a2}"
-        ot = sim_game(t2, t1, "home", True, subs, "soe_r32", ratings)
-        return ot["winner"], f"{a1}-{a2} (OT)"
+        
+        if a1 > a2: w = t1
+        elif a2 > a1: w = t2
+        else:
+            ot = sim_game(t2, t1, "home", True, subs, "soe_r32", ratings)
+            w = ot["winner"]
+            a1 += " (OT)"
+            
+        return {"winner": w, "matchup": f"{t1} vs {t2}", "aggregate": f"{a1}-{a2}"}
 
     r32 = [play_2leg(t[i*2], t[i*2+1]) for i in range(16)]
-    r16 = [play_2leg(r32[i*2][0], r32[i*2+1][0]) for i in range(8)]
-    qf = [play_2leg(r16[i*2][0], r16[i*2+1][0]) for i in range(4)]
-    sf = [play_2leg(qf[i*2][0], qf[i*2+1][0]) for i in range(2)]
-    final = sim_game(sf[0][0], sf[1][0], "neutral", True, subs, "soe_final", ratings)
+    r16 = [play_2leg(r32[i*2]["winner"], r32[i*2+1]["winner"]) for i in range(8)]
+    qf = [play_2leg(r16[i*2]["winner"], r16[i*2+1]["winner"]) for i in range(4)]
+    sf = [play_2leg(qf[i*2]["winner"], qf[i*2+1]["winner"]) for i in range(2)]
+    final = sim_game(sf[0]["winner"], sf[1]["winner"], "neutral", True, subs, "soe_final", ratings)
     
     return {"R32": r32, "R16": r16, "QF": qf, "SF": sf, "Final": final}
 
@@ -337,12 +342,12 @@ def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ):
         phase_bonus = 0.0
         if team == cup_champ: phase_bonus += 1.0
         if team == soe_champ: phase_bonus += 1.0
-        if team == sb_champ:  phase_bonus += 3.0 # Boosted Super Bowl bonus
+        if team == sb_champ:  phase_bonus += 3.0
         
         if team in BOTTOM_8: phase_bonus *= 1.5
         adjustment += phase_bonus
         
-        # 4. Champion Floor (Winning a ring guarantees a positive net change)
+        # 4. Champion Floor
         if is_champion and adjustment < 0.5:
             adjustment = 0.5
             
@@ -451,7 +456,7 @@ with st.sidebar:
     st.markdown("---")
     st.subheader("Current Ratings")
     current_ratings = st.session_state.ratings
-    df_r = pd.DataFrame([{"Team": k, "Overall": round(v.Overall, 1), "Base": BASE_RATINGS[k].Overall} for k, v in current_ratings.items()])
+    df_r = pd.DataFrame([{"Team": k, "Overall": round(v.Overall, 2), "Base": round(BASE_RATINGS[k].Overall, 2)} for k, v in current_ratings.items()])
     st.dataframe(df_r.sort_values("Overall", ascending=False), hide_index=True, use_container_width=True)
 
 # --- MAIN PAGE ---
@@ -482,54 +487,87 @@ else:
     # TAB 2: HISTORICAL ARCHIVE
     with tabs[1]:
         st.header("📚 Historical Archive")
-        avail_seasons = [h["Season"] for h in st.session_state.history]
-        sel_season = st.selectbox("Select Season", sorted(avail_seasons, reverse=True))
-        h = next(x for x in st.session_state.history if x["Season"] == sel_season)
         
-        t1, t2, t3, t4 = st.tabs(["League Standings", "Cup Bracket", "SOE Bracket", "Playoffs"])
+        archive_view = st.radio("View Mode", ["Season by Season", "Team Profile"], horizontal=True)
         
-        with t1:
-            st.write(f"**Season {sel_season} Final Standings**")
-            df_hist = [{"Rank": i+1, "Team": t, "Pts": h["Table"][t]["pts"], "GD": h["Table"][t]["gd"]} for i, t in enumerate(h["Ranked"])]
-            st.dataframe(pd.DataFrame(df_hist), hide_index=True, use_container_width=True)
+        if archive_view == "Season by Season":
+            avail_seasons = [h["Season"] for h in st.session_state.history]
+            sel_season = st.selectbox("Select Season", sorted(avail_seasons, reverse=True))
+            h = next(x for x in st.session_state.history if x["Season"] == sel_season)
             
-        with t2:
-            st.write("**Cup Group Standings**")
-            cols = st.columns(4)
-            for gi, (g_name, g_data) in enumerate(h["Cup Data"]["Groups"].items()):
-                with cols[gi % 4]:
-                    st.write(f"Group {g_name}")
-                    st.dataframe(pd.DataFrame(g_data), hide_index=True, use_container_width=True)
+            t1, t2, t3, t4 = st.tabs(["League Standings", "Cup Bracket", "SOE Bracket", "Playoffs"])
             
-            st.write("**Cup Knockouts**")
-            for r_name, r_data in [("R16", h["Cup Data"]["R16"]), ("QF", h["Cup Data"]["QF"]), ("SF", h["Cup Data"]["SF"])]:
-                st.write(f"_{r_name}_")
-                for idx, (w, series, games) in enumerate(r_data):
-                    st.write(f"Match {idx+1}: **{w}** won ({series})")
+            with t1:
+                st.write(f"**Season {sel_season} Final Standings**")
+                df_hist = [{"Rank": i+1, "Team": t, "Pts": h["Table"][t]["pts"], "GD": h["Table"][t]["gd"]} for i, t in enumerate(h["Ranked"])]
+                st.dataframe(pd.DataFrame(df_hist), hide_index=True, use_container_width=True)
+                
+            with t2:
+                st.write("**Cup Group Standings**")
+                cols = st.columns(4)
+                for gi, (g_name, g_data) in enumerate(h["Cup Data"]["Groups"].items()):
+                    with cols[gi % 4]:
+                        st.write(f"Group {g_name}")
+                        st.dataframe(pd.DataFrame(g_data), hide_index=True, use_container_width=True)
+                
+                st.write("**Cup Knockouts**")
+                for r_name in ["R16", "QF", "SF"]:
+                    st.write(f"_{r_name}_")
+                    for idx, match in enumerate(h["Cup Data"][r_name]):
+                        st.write(f"Match {idx+1}: {match['matchup']} — **{match['winner']}** won ({match['series']})")
+                
+                cf = h["Cup Data"]["Final"]
+                st.success(f"Cup Final: **{cf['winner']}** ({cf['home_team']} {cf['home_score']} - {cf['away_score']} {cf['away_team']})")
+                
+            with t3:
+                st.write("**SOE Knockouts**")
+                for r_name in ["R32", "R16", "QF", "SF"]:
+                    st.write(f"_{r_name}_")
+                    df_soe = pd.DataFrame([{"Matchup": m["matchup"], "Aggregate": m["aggregate"], "Winner": m["winner"]} for m in h["SOE Data"][r_name]])
+                    st.dataframe(df_soe, hide_index=True, use_container_width=True)
+                
+                sf = h["SOE Data"]["Final"]
+                st.success(f"SOE Final: **{sf['winner']}** ({sf['home_team']} {sf['home_score']} - {sf['away_score']} {sf['away_team']})")
+                
+            with t4:
+                st.write(f"**Playoffs ({h['Playoff Data']['Format']})**")
+                st.write("**Seeds**")
+                st.dataframe(pd.DataFrame([{"Seed": k, "Team": v} for k, v in sorted(h["Playoff Data"]["Seeds"].items())]), hide_index=True)
+                
+                for r in ["Wild Card", "Divisional", "Bracket Championship", "Super Bowl"]:
+                    st.write(f"**{r}**")
+                    games = h["Playoff Data"][r]
+                    df_g = pd.DataFrame([{
+                        "Home Team": g["home_team"],
+                        "Away Team": g["away_team"],
+                        "Score": f"{g['home_score']}-{g['away_score']}",
+                        "Winner": g["winner"]
+                    } for g in games])
+                    st.dataframe(df_g, hide_index=True, use_container_width=True)
+
+        elif archive_view == "Team Profile":
+            st.subheader("👤 Team Profile")
+            sel_team = st.selectbox("Select Team", sorted(TEAMS))
             
-            cf = h["Cup Data"]["Final"]
-            st.success(f"Cup Final: **{cf['winner']}** ({cf['home_team']} {cf['home_score']} - {cf['away_score']} {cf['away_team']})")
-            
-        with t3:
-            st.write("**SOE Knockouts**")
-            for r_name, r_data in [("R32", h["SOE Data"]["R32"]), ("R16", h["SOE Data"]["R16"]), ("QF", h["SOE Data"]["QF"]), ("SF", h["SOE Data"]["SF"])]:
-                st.write(f"_{r_name}_")
-                df_soe = pd.DataFrame([{"Winner": w, "Aggregate": agg} for w, agg in r_data])
-                st.dataframe(df_soe, hide_index=True, use_container_width=True)
-            
-            sf = h["SOE Data"]["Final"]
-            st.success(f"SOE Final: **{sf['winner']}** ({sf['home_team']} {sf['home_score']} - {sf['away_score']} {sf['away_team']})")
-            
-        with t4:
-            st.write(f"**Playoffs ({h['Playoff Data']['Format']})**")
-            st.write("**Seeds**")
-            st.dataframe(pd.DataFrame([{"Seed": k, "Team": v} for k, v in sorted(h["Playoff Data"]["Seeds"].items())]), hide_index=True)
-            
-            for r in ["Wild Card", "Divisional", "Bracket Championship", "Super Bowl"]:
-                st.write(f"**{r}**")
-                games = h["Playoff Data"][r]
-                df_g = pd.DataFrame([{"Away": g["away_team"], "Score": f"{g['away_score']}-{g['home_score']}", "Home": g["home_team"], "Winner": g["winner"]} for g in games])
-                st.dataframe(df_g, hide_index=True, use_container_width=True)
+            profile_data = []
+            for h in st.session_state.history:
+                rank = h["Ranked"].index(sel_team) + 1
+                delta = h["Deltas"][sel_team]
+                
+                cups = []
+                if h["League Champ"] == sel_team: cups.append("League")
+                if h["Cup Champ"] == sel_team: cups.append("Cup")
+                if h["SOE Champ"] == sel_team: cups.append("SOE")
+                if h["SB Champ"] == sel_team: cups.append("Super Bowl")
+                
+                profile_data.append({
+                    "Season": h["Season"],
+                    "League Rank": rank,
+                    "Rating Change": round(delta, 2),
+                    "Championships Won": ", ".join(cups) if cups else "-"
+                })
+                
+            st.dataframe(pd.DataFrame(profile_data), hide_index=True, use_container_width=True)
 
     # TAB 3: ANALYTICS DASHBOARD
     with tabs[2]:
@@ -545,7 +583,6 @@ else:
             soe_wins = sum(1 for h in st.session_state.history if h["SOE Champ"] == team)
             league_wins = sum(1 for h in st.session_state.history if h["League Champ"] == team)
             
-            # FIXED: League 1st place now counts toward Total Championships for ROI
             total_titles = sb_wins + cup_wins + soe_wins + league_wins 
             
             base_r = BASE_RATINGS[team].Overall
@@ -555,20 +592,13 @@ else:
             roi = net_change / total_titles if total_titles > 0 else 0.0
             
             roi_data.append({
-                "Team": team, "Base": base_r, "Final": final_r, "Net Change": round(net_change, 2),
+                "Team": team, "Base": round(base_r, 2), "Final": round(final_r, 2), "Net Change": round(net_change, 2),
                 "League 1st": league_wins, "Cup": cup_wins, "SOE": soe_wins, "Super Bowl": sb_wins,
                 "Total Championships": total_titles, "ROI": round(roi, 2)
             })
             
         df_roi = pd.DataFrame(roi_data).sort_values("Total Championships", ascending=False)
         st.dataframe(df_roi, hide_index=True, use_container_width=True)
-        
-        # Anchor Drift (Scatter plot data)
-        st.subheader("Anchor Drift (Base vs. Final Rating)")
-        st.scatter_chart(
-            pd.DataFrame({"Base": [BASE_RATINGS[t].Overall for t in TEAMS], "Final": [st.session_state.ratings[t].Overall for t in TEAMS]}),
-            x="Base", y="Final", use_container_width=True
-        )
 
     # TAB 4: DOWNLOAD DATA
     with tabs[3]:
@@ -588,15 +618,15 @@ else:
             for h in st.session_state.history:
                 for r in ["Wild Card", "Divisional", "Bracket Championship", "Super Bowl"]:
                     for g in h["Playoff Data"][r]:
-                        po_rows.append({"Season": h["Season"], "Round": r, "Away": g["away_team"], "Away Score": g["away_score"], "Home": g["home_team"], "Home Score": g["home_score"], "Winner": g["winner"]})
+                        po_rows.append({"Season": h["Season"], "Round": r, "Home Team": g["home_team"], "Away Team": g["away_team"], "Home Score": g["home_score"], "Away Score": g["away_score"], "Winner": g["winner"]})
             df_po = pd.DataFrame(po_rows)
             
             ko_rows = []
             for h in st.session_state.history:
                 cf = h["Cup Data"]["Final"]
-                ko_rows.append({"Season": h["Season"], "Phase": "Cup Final", "Away": cf["away_team"], "Away Score": cf["away_score"], "Home": cf["home_team"], "Home Score": cf["home_score"], "Winner": cf["winner"]})
+                ko_rows.append({"Season": h["Season"], "Phase": "Cup Final", "Home Team": cf["home_team"], "Away Team": cf["away_team"], "Home Score": cf["home_score"], "Away Score": cf["away_score"], "Winner": cf["winner"]})
                 sf = h["SOE Data"]["Final"]
-                ko_rows.append({"Season": h["Season"], "Phase": "SOE Final", "Away": sf["away_team"], "Away Score": sf["away_score"], "Home": sf["home_team"], "Home Score": sf["home_score"], "Winner": sf["winner"]})
+                ko_rows.append({"Season": h["Season"], "Phase": "SOE Final", "Home Team": sf["home_team"], "Away Team": sf["away_team"], "Home Score": sf["home_score"], "Away Score": sf["away_score"], "Winner": sf["winner"]})
             df_ko = pd.DataFrame(ko_rows)
             
             zip_buffer = io.BytesIO()
