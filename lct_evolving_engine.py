@@ -2,7 +2,7 @@ import streamlit as st
 import pandas as pd
 import json
 import hashlib
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import date, timedelta
 
 # ============================================================
@@ -170,54 +170,40 @@ def compute_league_table(results, tiebreak_rng):
 # 3. RATING EVOLUTION (TIERED MODEL - OPTION 1)
 # ============================================================
 def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, pre_ratings, rng):
-    """
-    Applies the tiered rating evolution model.
-    - Top 8, Middle 16, Bottom 8 based on final league rank.
-    - Base bonuses: League (1.5), Cup (1.0), SOE (1.0), SB (2.0).
-    - Tier multipliers: T1 (0.6x), T2 (1.0x), T3 (1.6x).
-    - Max change per season: +/- 3.0.
-    - Floor at 0 for Bottom 8 to prevent cliff.
-    """
     new_ratings = {}
+    deltas = {}
     
     for rank_idx, team in enumerate(ranked):
         rank = rank_idx + 1
         delta = 0.0
         
-        # 1. Determine Tier
         if rank <= 8: tier = 1
         elif rank <= 24: tier = 2
         else: tier = 3
         
-        # 2. League Performance (Tier expectation residual)
-        # We approximate expectation by the middle of their tier.
-        # T1 expected rank: 4.5. T2 expected rank: 16. T3 expected rank: 28.
         expected_rank = 4.5 if tier == 1 else (16.0 if tier == 2 else 28.0)
-        # Each rank better than expected is worth +0.15 (capped later)
         delta += (expected_rank - rank) * 0.15
         
-        # 3. Phase Bonuses
         base_bonus = 0.0
-        if team == ranked[0]: base_bonus += 1.5      # League Champion
-        if team == cup_champ: base_bonus += 1.0      # Cup Champion
-        if team == soe_champ: base_bonus += 1.0      # SOE Champion
-        if team == sb_champ:  base_bonus += 2.0      # Super Bowl Champion
+        if team == ranked[0]: base_bonus += 1.5
+        if team == cup_champ: base_bonus += 1.0
+        if team == soe_champ: base_bonus += 1.0
+        if team == sb_champ:  base_bonus += 2.0
         
-        # Apply Tier Multiplier to bonuses
         mult = 0.6 if tier == 1 else (1.0 if tier == 2 else 1.6)
         delta += base_bonus * mult
         
-        # 4. Floor and Cap
         if tier == 3 and delta < 0:
-            delta = 0.0 # Floor for bottom tier
+            delta = 0.0
             
-        delta = clamp(delta, -3.0, 3.0) # Hard cap
+        delta = clamp(delta, -3.0, 3.0)
         
-        # 5. Apply to Overall (using a tiny bit of RNG noise to prevent ossification)
         noise = rng.next_float() * 0.4 - 0.2
-        new_overall = clamp(pre_ratings[team].Overall + delta + noise, 40.0, 99.0)
+        final_delta = delta + noise
+        deltas[team] = final_delta
         
-        # Recalculate OFF/DEF/SPT (shift them all by the same delta to keep identity)
+        new_overall = clamp(pre_ratings[team].Overall + final_delta, 40.0, 99.0)
+        
         diff = new_overall - pre_ratings[team].Overall
         new_ratings[team] = Ratings(
             OFF=clamp(pre_ratings[team].OFF + diff, 40, 99),
@@ -226,7 +212,7 @@ def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, pre_ratings, rng):
             Overall=new_overall
         )
         
-    return new_ratings
+    return new_ratings, deltas
 
 # ============================================================
 # 4. STREAMLIT UI
@@ -246,36 +232,28 @@ except Exception as e:
     st.error(f"Could not load `masterschedule.json`: {e}")
     st.stop()
 
-if st.session_state.season > 31:
-    st.success("31-Year Cycle Complete! The league has reset to Season 1.")
-    if st.button("Reset to Year 1"):
-        st.session_state.season = 1
-        st.session_state.ratings = BASE_RATINGS
-        st.session_state.history = []
-        st.rerun()
-    st.stop()
-
 season = st.session_state.season
 current_ratings = st.session_state.ratings
 
-st.header(f"Season {season} of 31")
+st.header(f"Season {season}")
 
 # Sidebar: Ratings
 with st.sidebar:
-    st.subheader("Current Ratings")
+    st.subheader(f"Ratings (Start of Season {season})")
     df_ratings = pd.DataFrame([{"Team": k, "Overall": round(v.Overall, 1), "OFF": round(v.OFF, 1), "DEF": round(v.DEF, 1), "SPT": round(v.SPT, 1)} for k, v in current_ratings.items()])
     df_ratings = df_ratings.sort_values("Overall", ascending=False)
     st.dataframe(df_ratings, hide_index=True, use_container_width=True)
 
 # Run Simulation Button
 if st.button("▶️ Simulate Season", type="primary"):
-    with st.spinner("Simulating League, Cup, SOE, and Playoffs..."):
-        # Setup Seeds
+    with st.spinner("Simulating League..."):
         run_seed = 12345 + season
         subs = SubStreams(run_seed)
         rng = subs.get("ratings")
         
-        season_sched = master_schedule[str(season)]
+        # Infinite Schedule Loop (Season 32 uses Season 1)
+        sched_key = str(((season - 1) % 31) + 1)
+        season_sched = master_schedule[sched_key]
         
         # 1. Simulate League
         league_results = []
@@ -285,22 +263,13 @@ if st.button("▶️ Simulate Season", type="primary"):
             
         ranked, table = compute_league_table(league_results, subs.get("league_games"))
         
-        # 2. Simulate Cup (Mocked to just pick a random winner from top 16 for speed in this demo)
-        # In a full integration, you'd run the bracket here.
-        cup_champ = rng.next_float() # Placeholder for logic
-        cup_champ = TEAMS[int(rng.next_int(0, 31))] 
-        
-        # 3. Simulate SOE (Mocked)
+        # 2. Mock other comps
+        cup_champ = TEAMS[int(rng.next_int(0, 31))]
         soe_champ = TEAMS[int(rng.next_int(0, 31))]
-        
-        # 4. Simulate SB (Mocked)
         sb_champ = TEAMS[int(rng.next_int(0, 31))]
         
-        # 5. Evolve Ratings
-        new_ratings = evolve_ratings(
-            ranked, cup_champ, soe_champ, sb_champ, 
-            current_ratings, rng
-        )
+        # 3. Evolve Ratings
+        new_ratings, deltas = evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, current_ratings, rng)
         
         # Save History
         st.session_state.history.append({
@@ -308,7 +277,10 @@ if st.button("▶️ Simulate Season", type="primary"):
             "League Champ": ranked[0],
             "Cup Champ": cup_champ,
             "SOE Champ": soe_champ,
-            "SB Champ": sb_champ
+            "SB Champ": sb_champ,
+            "Deltas": deltas,
+            "Ranked": ranked,
+            "Table": table
         })
         
         # Advance Season
@@ -316,7 +288,32 @@ if st.button("▶️ Simulate Season", type="primary"):
         st.session_state.season += 1
         st.rerun()
 
-# Display Standings from last season (if available)
+# Display Results right under the button
 if st.session_state.history:
-    st.subheader(f"Season {season - 1} Results")
-    st.dataframe(pd.DataFrame(st.session_state.history[-1:]), hide_index=True, use_container_width=True)
+    last_s = st.session_state.history[-1]
+    st.subheader(f"Season {last_s['Season']} Results")
+    
+    col1, col2 = st.columns(2)
+    with col1:
+        st.success(f"🏆 Super Bowl Champion: **{last_s['SB Champ']}**")
+        st.info(f"🥇 League Champion: **{last_s['League Champ']}**")
+    with col2:
+        st.info(f"🥈 Cup Champion: **{last_s['Cup Champ']}**")
+        st.info(f"🥉 SOE Champion: **{last_s['SOE Champ']}**")
+        
+    st.write("**League Standings**")
+    df_final = []
+    for i, t in enumerate(last_s["Ranked"]):
+        delta = last_s["Deltas"][t]
+        df_final.append({
+            "Rank": i+1, "Team": t, 
+            "Pts": last_s["Table"][t]["pts"], "GD": last_s["Table"][t]["gd"],
+            "Rating Change": round(delta, 2)
+        })
+    st.dataframe(pd.DataFrame(df_final), hide_index=True, use_container_width=True)
+
+# History Overview
+if len(st.session_state.history) > 1:
+    st.subheader("Season-by-Season History")
+    hist_rows = [{"Season": h["Season"], "League Champ": h["League Champ"], "Cup Champ": h["Cup Champ"], "SB Champ": h["SB Champ"]} for h in st.session_state.history]
+    st.dataframe(pd.DataFrame(hist_rows), hide_index=True, use_container_width=True)
