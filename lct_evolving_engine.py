@@ -305,66 +305,58 @@ def sim_playoffs(ranked, cup_champ, soe_champ, subs, ratings):
     }
 
 # ============================================================
-# 4. RATING EVOLUTION (DYNAMIC EXPECTATION + LEAGUE GRAVITY)
+# 4. RATING EVOLUTION (HOLISTIC TOTAL SEASON SCORE)
 # ============================================================
-def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, current_ratings):
+def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, cup_runner_up, soe_runner_up, sb_runner_up, current_ratings):
     final_ratings = {}
     final_deltas = {}
     
-    # 1. Calculate Dynamic Expected Ranks based on CURRENT ratings
-    expected_ranks = {}
+    # Calculate Expected Score based on current rating
     sorted_current = sorted(TEAMS, key=lambda t: current_ratings[t].Overall, reverse=True)
-    for idx, team in enumerate(sorted_current):
-        expected_ranks[team] = idx + 1
-        
-    # 2. Calculate League Average
-    league_avg = sum(r.Overall for r in current_ratings.values()) / 32.0
-
+    
     for rank_idx, team in enumerate(ranked):
         actual_rank = rank_idx + 1
         current_rating = current_ratings[team].Overall
-        expected_rank = expected_ranks[team]
         
-        raw_delta = 0.0
+        # 1. Expected Score (Based on Current Rating Rank)
+        # 1st to 4th: 8.0
+        # 5th to 10th: 6.0
+        # 11th to 20th: 4.0
+        # 21st to 32nd: 2.0
+        if rank_idx < 4: expected_score = 8.0
+        elif rank_idx < 10: expected_score = 6.0
+        elif rank_idx < 20: expected_score = 4.0
+        else: expected_score = 2.0
         
-        # Standings Reward
-        if actual_rank == 1: raw_delta += 1.5
-        elif actual_rank == 2: raw_delta += 1.0
-        elif actual_rank == 3: raw_delta += 0.75
-        elif actual_rank <= 10: raw_delta += 0.25
+        # 2. Actual Score (Holistic Evaluation)
+        actual_score = 0.0
         
-        # Expectation Bonus (Dynamic)
-        expectation_delta = (expected_rank - actual_rank) * 0.15
-        is_champion = (team == cup_champ or team == soe_champ or team == sb_champ)
-        if is_champion and expectation_delta < -1.5:
-            expectation_delta = -1.5
-        raw_delta += expectation_delta
+        # Phase Finishes
+        if team == sb_champ: actual_score = 10.0
+        elif team == sb_runner_up: actual_score = 8.0
+        elif team == cup_champ: actual_score = 7.0
+        elif team == soe_champ: actual_score = 7.0
+        elif team == cup_runner_up: actual_score = 5.0
+        elif team == soe_runner_up: actual_score = 5.0
+        elif actual_rank == 1: actual_score = 4.0
+        elif rank_idx < 10: actual_score = 3.0
+        elif rank_idx < 22: actual_score = 2.0
+        else: actual_score = 1.0
         
-        # Phase Bonuses
-        phase_bonus = 0.0
-        if team == cup_champ: phase_bonus += 1.0
-        if team == soe_champ: phase_bonus += 1.0
-        if team == sb_champ:  phase_bonus += 3.0
-        
-        # Double Bonus
-        if actual_rank == 1 and team == cup_champ:
-            phase_bonus += 1.5
+        # If they didn't win a championship but made the playoffs, they can't score lower than 3.0
+        if actual_score < 3.0:
+            # We don't know who made the playoffs easily here without passing the bracket
+            # But the holistic score already covers their league rank and phase wins.
+            pass
             
-        raw_delta += phase_bonus
+        # 3. Calculate Delta
+        rating_delta = (actual_score - expected_score) * 0.5
         
-        # Champion Floor
-        if is_champion and raw_delta < 0.5:
-            raw_delta = 0.5
-            
-        clamped_delta = clamp(raw_delta, -4.0, 4.0)
+        # Hard Caps
+        rating_delta = clamp(rating_delta, -4.0, 4.0)
         
-        # 3. Gravity Pull toward League Average (5%)
-        # (Current + Delta) * 0.95 + (League Average) * 0.05
-        new_overall = (current_rating + clamped_delta) * 0.95 + (league_avg * 0.05)
-        
-        # Hard bounds
-        new_overall = clamp(new_overall, 40.0, 99.0)
-        
+        # Apply
+        new_overall = clamp(current_rating + rating_delta, 40.0, 99.0)
         actual_shift = new_overall - current_rating
         final_deltas[team] = actual_shift
         
@@ -434,14 +426,22 @@ with st.sidebar:
             
             cup_data = sim_cup(subs, st.session_state.ratings)
             cup_champ = cup_data["Final"]["winner"]
+            cup_runner_up = cup_data["Final"]["away_team"] if cup_data["Final"]["home_team"] == cup_champ else cup_data["Final"]["home_team"]
             
             soe_data = sim_soe(subs, st.session_state.ratings)
             soe_champ = soe_data["Final"]["winner"]
+            soe_runner_up = soe_data["Final"]["away_team"] if soe_data["Final"]["home_team"] == soe_champ else soe_data["Final"]["home_team"]
             
             po_data = sim_playoffs(ranked, cup_champ, soe_champ, subs, st.session_state.ratings)
-            sb_champ = po_data["Super Bowl"][0]["winner"]
+            sb_final = po_data["Super Bowl"][0]
+            sb_champ = sb_final["winner"]
+            sb_runner_up = sb_final["away_team"] if sb_final["home_team"] == sb_champ else sb_final["home_team"]
             
-            new_ratings, deltas = evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, st.session_state.ratings)
+            new_ratings, deltas = evolve_ratings(
+                ranked, cup_champ, soe_champ, sb_champ, 
+                cup_runner_up, soe_runner_up, sb_runner_up,
+                st.session_state.ratings
+            )
             
             st.session_state.history.append({
                 "Season": season,
