@@ -5,7 +5,7 @@ import hashlib
 import random
 import io
 import zipfile
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import date, timedelta
 
 # ============================================================
@@ -305,58 +305,38 @@ def sim_playoffs(ranked, cup_champ, soe_champ, subs, ratings):
     }
 
 # ============================================================
-# 4. RATING EVOLUTION (HOLISTIC TOTAL SEASON SCORE)
+# 4. RATING EVOLUTION (PROGRESSIVE PHASE MULTIPLIER)
 # ============================================================
-def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, cup_runner_up, soe_runner_up, sb_runner_up, current_ratings):
+def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, current_ratings):
     final_ratings = {}
     final_deltas = {}
-    
-    # Calculate Expected Score based on current rating
-    sorted_current = sorted(TEAMS, key=lambda t: current_ratings[t].Overall, reverse=True)
     
     for rank_idx, team in enumerate(ranked):
         actual_rank = rank_idx + 1
         current_rating = current_ratings[team].Overall
         
-        # 1. Expected Score (Based on Current Rating Rank)
-        # 1st to 4th: 8.0
-        # 5th to 10th: 6.0
-        # 11th to 20th: 4.0
-        # 21st to 32nd: 2.0
-        if rank_idx < 4: expected_score = 8.0
-        elif rank_idx < 10: expected_score = 6.0
-        elif rank_idx < 20: expected_score = 4.0
-        else: expected_score = 2.0
+        # 1. Phase Points
+        if team == sb_champ: phase_pts = 10.0
+        elif team == cup_champ: phase_pts = 5.0
+        elif team == soe_champ: phase_pts = 5.0
+        elif actual_rank == 1: phase_pts = 3.0
+        elif actual_rank <= 14: phase_pts = 2.0
+        else: phase_pts = 0.0
         
-        # 2. Actual Score (Holistic Evaluation)
-        actual_score = 0.0
+        # 2. Baseline Penalty
+        raw_delta = (phase_pts - 3.0) * 0.5
         
-        # Phase Finishes
-        if team == sb_champ: actual_score = 10.0
-        elif team == sb_runner_up: actual_score = 8.0
-        elif team == cup_champ: actual_score = 7.0
-        elif team == soe_champ: actual_score = 7.0
-        elif team == cup_runner_up: actual_score = 5.0
-        elif team == soe_runner_up: actual_score = 5.0
-        elif actual_rank == 1: actual_score = 4.0
-        elif rank_idx < 10: actual_score = 3.0
-        elif rank_idx < 22: actual_score = 2.0
-        else: actual_score = 1.0
+        # 3. Dynamic Floor (Anti-Death Spiral)
+        if raw_delta < 0 and current_rating < 60:
+            # Scale down the penalty as they get closer to 40
+            floor_factor = (current_rating - 40) / 20.0
+            raw_delta = raw_delta * clamp(floor_factor, 0.0, 1.0)
         
-        # If they didn't win a championship but made the playoffs, they can't score lower than 3.0
-        if actual_score < 3.0:
-            # We don't know who made the playoffs easily here without passing the bracket
-            # But the holistic score already covers their league rank and phase wins.
-            pass
-            
-        # 3. Calculate Delta
-        rating_delta = (actual_score - expected_score) * 0.5
+        # 4. Hard Cap
+        clamped_delta = clamp(raw_delta, -4.0, 4.0)
         
-        # Hard Caps
-        rating_delta = clamp(rating_delta, -4.0, 4.0)
-        
-        # Apply
-        new_overall = clamp(current_rating + rating_delta, 40.0, 99.0)
+        # 5. Apply
+        new_overall = clamp(current_rating + clamped_delta, 40.0, 99.0)
         actual_shift = new_overall - current_rating
         final_deltas[team] = actual_shift
         
@@ -426,22 +406,14 @@ with st.sidebar:
             
             cup_data = sim_cup(subs, st.session_state.ratings)
             cup_champ = cup_data["Final"]["winner"]
-            cup_runner_up = cup_data["Final"]["away_team"] if cup_data["Final"]["home_team"] == cup_champ else cup_data["Final"]["home_team"]
             
             soe_data = sim_soe(subs, st.session_state.ratings)
             soe_champ = soe_data["Final"]["winner"]
-            soe_runner_up = soe_data["Final"]["away_team"] if soe_data["Final"]["home_team"] == soe_champ else soe_data["Final"]["home_team"]
             
             po_data = sim_playoffs(ranked, cup_champ, soe_champ, subs, st.session_state.ratings)
-            sb_final = po_data["Super Bowl"][0]
-            sb_champ = sb_final["winner"]
-            sb_runner_up = sb_final["away_team"] if sb_final["home_team"] == sb_champ else sb_final["home_team"]
+            sb_champ = po_data["Super Bowl"][0]["winner"]
             
-            new_ratings, deltas = evolve_ratings(
-                ranked, cup_champ, soe_champ, sb_champ, 
-                cup_runner_up, soe_runner_up, sb_runner_up,
-                st.session_state.ratings
-            )
+            new_ratings, deltas = evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, st.session_state.ratings)
             
             st.session_state.history.append({
                 "Season": season,
