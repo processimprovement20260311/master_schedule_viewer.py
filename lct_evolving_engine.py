@@ -28,31 +28,23 @@ class Xoshiro:
         s, z = [], seed & MASK64
         for _ in range(4):
             z = (z + 0x9E3779B97F4A7C15) & MASK64
-            x = z
-            x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & MASK64
+            x = z; x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & MASK64
             x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & MASK64
             x = x ^ (x >> 31); s.append(x & MASK64)
         self.s = s
     def _next64(self):
-        s = self.s
-        r = (_rotl((s[1]*5) & MASK64, 7) * 9) & MASK64
-        t = (s[1] << 17) & MASK64
-        s[2] ^= s[0]; s[3] ^= s[1]; s[1] ^= s[2]; s[0] ^= s[3]
-        s[2] ^= t; s[3] = _rotl(s[3], 45)
+        s = self.s; r = (_rotl((s[1]*5) & MASK64, 7) * 9) & MASK64; t = (s[1] << 17) & MASK64
+        s[2] ^= s[0]; s[3] ^= s[1]; s[1] ^= s[2]; s[0] ^= s[3]; s[2] ^= t; s[3] = _rotl(s[3], 45)
         return r
     def next_float(self): return (self._next64() >> 11) / float(1 << 53)
     def next_int(self, lo, hi): return lo + int(self.next_float() * (hi - lo + 1))
 
 def subseed(master, label):
-    h = hashlib.sha256(f"{master}:{label}".encode()).digest()
-    return int.from_bytes(h[:8], "big") & MASK64
+    return int.from_bytes(hashlib.sha256(f"{master}:{label}".encode()).digest()[:8], "big") & MASK64
 
 class SubStreams:
     def __init__(self, seed):
-        self.master = seed
-        self.streams = {l: Xoshiro(subseed(seed, l)) for l in [
-            "league_games", "cup_draw", "cup_games", "soe_draw", "soe_games", 
-            "playoff_games", "overtime", "ratings"]}
+        self.streams = {l: Xoshiro(subseed(seed, l)) for l in ["league_games", "cup_draw", "cup_games", "soe_draw", "soe_games", "playoff_games", "overtime"]}
     def get(self, l): return self.streams[l]
 
 def clamp(x, lo, hi): return min(max(x, lo), hi)
@@ -75,6 +67,7 @@ RAW_RATINGS = {
 }
 
 BASE_RATINGS = {team: Ratings(s["OFF"], s["DEF"], s["SPT"], round((s["OFF"]*3 + s["DEF"]*3 + s["SPT"]) / 7, 2)) for team, s in RAW_RATINGS.items()}
+LEAGUE_AVG_BASE = sum(r.Overall for r in BASE_RATINGS.values()) / 32.0
 
 # ============================================================
 # 2. SIMULATION
@@ -85,35 +78,29 @@ def load_master_schedule(filepath="masterschedule.json"):
 
 def sim_game(home, away, venue, must_win, subs, comp_name, ratings):
     rng = subs.get("league_games")
-    hr_orig = ratings[home]; ar_orig = ratings[away]
+    hr = ratings[home]; ar = ratings[away]
     hV=rng.next_int(25,75); hX=rng.next_int(30,70); hG=rng.next_int(20,80); hC=rng.next_int(30,70)
     aV=rng.next_int(25,75); aX=rng.next_int(30,70); aG=rng.next_int(20,80); aC=rng.next_int(30,70)
     hQ=rng.next_int(-Q_HALF,Q_HALF)+rng.next_int(-Q_HALF,Q_HALF)
     aQ=rng.next_int(-Q_HALF,Q_HALF)+rng.next_int(-Q_HALF,Q_HALF)
-    hMb = clamp(50 + (hr_orig.OFF - ar_orig.DEF)/3, 30, 70)
-    aMb = clamp(50 + (ar_orig.OFF - hr_orig.DEF)/3, 30, 70)
-    hP = 0.70*hr_orig.Overall + 0.12*hV + 0.08*((hMb+hX)/2) + 0.05*hG + 0.05*hC
-    aP = 0.70*ar_orig.Overall + 0.12*aV + 0.08*((aMb+aX)/2) + 0.05*aG + 0.05*aC
+    hMb = clamp(50 + (hr.OFF - ar.DEF)/3, 30, 70); aMb = clamp(50 + (ar.OFF - hr.DEF)/3, 30, 70)
+    hP = 0.70*hr.Overall + 0.12*hV + 0.08*((hMb+hX)/2) + 0.05*hG + 0.05*hC
+    aP = 0.70*ar.Overall + 0.12*aV + 0.08*((aMb+aX)/2) + 0.05*aG + 0.05*aC
     hBoost = 2 if venue == "home" else 0
-    hs = rhu(max(24 + 0.4*((hP+hBoost) - 73) + hQ, 0))
-    as_ = rhu(max(24 + 0.4*(aP - 73) + aQ, 0))
-    winner = None; ot = False
+    hs = rhu(max(24 + 0.4*((hP+hBoost) - 73) + hQ, 0)); as_ = rhu(max(24 + 0.4*(aP - 73) + aQ, 0))
+    winner = None
     if hs > as_: winner = home
     elif as_ > hs: winner = away
     elif must_win:
-        ot = True
-        orng = subs.get("overtime")
-        possessor_home = (orng.next_int(0, 1) == 0)
+        orng = subs.get("overtime"); poss = (orng.next_int(0, 1) == 0)
         while True:
-            adj = (hP+hBoost) if possessor_home else aP
-            eot = 24 + 0.4*((adj-5) - 73)
-            pr = clamp(eot/48, 0, 1)
-            if orng.next_float() < pr:
+            adj = (hP+hBoost) if poss else aP
+            if orng.next_float() < clamp((24 + 0.4*((adj-5) - 73))/48, 0, 1):
                 pts = 6 if orng.next_float() < 0.60 else (3 if orng.next_float() < 0.98 else 2)
-                if possessor_home: hs += pts; winner = home
+                if poss: hs += pts; winner = home
                 else: as_ += pts; winner = away
                 break
-            possessor_home = not possessor_home
+            poss = not poss
     return {"home_team": home, "away_team": away, "home_score": hs, "away_score": as_, "winner": winner, "competition": comp_name}
 
 def compute_league_table(results):
@@ -131,8 +118,7 @@ def compute_league_table(results):
     ranked = []
     for pts in sorted(by_pts.keys(), reverse=True):
         grp = by_pts[pts]
-        if len(grp) > 1:
-            grp.sort(key=lambda x: (-sum(table[x]["h2h"].get(o, {"pts": 0})["pts"] for o in grp if o != x), -table[x]["gd"], -table[x]["away_pts"]))
+        if len(grp) > 1: grp.sort(key=lambda x: (-sum(table[x]["h2h"].get(o, {"pts": 0})["pts"] for o in grp if o != x), -table[x]["gd"], -table[x]["away_pts"]))
         ranked.extend(grp)
     return ranked, table
 
@@ -172,8 +158,7 @@ def sim_soe(subs, ratings):
     for i in range(len(t)-1, 0, -1):
         j = draw_rng.next_int(0, i); t[i], t[j] = t[j], t[i]
     def play_2leg(t1, t2):
-        r1 = sim_game(t1, t2, "home", False, subs, "soe_r32", ratings)
-        r2 = sim_game(t2, t1, "home", False, subs, "soe_r32", ratings)
+        r1 = sim_game(t1, t2, "home", False, subs, "soe_r32", ratings); r2 = sim_game(t2, t1, "home", False, subs, "soe_r32", ratings)
         a1 = r1["home_score"] + r2["away_score"]; a2 = r1["away_score"] + r2["home_score"]
         if a1 > a2: return t1
         if a2 > a1: return t2
@@ -199,8 +184,7 @@ def sim_playoffs(ranked, cup_champ, soe_champ, subs, ratings):
     wc_winners = [sim_game(seeds[hi], seeds[lo], "home", True, subs, "playoff_wc", ratings)["winner"] for hi, lo in pairs]
     seed_lk = {v: k for k, v in seeds.items()}
     if fmt == "14-Team":
-        div_teams = [seeds[1], seeds[2]] + wc_winners
-        srt = sorted(div_teams, key=lambda x: seed_lk[x])
+        div_teams = [seeds[1], seeds[2]] + wc_winners; srt = sorted(div_teams, key=lambda x: seed_lk[x])
         div_winners = [sim_game(srt[i], srt[7-i], "home", True, subs, "playoff_div", ratings)["winner"] for i in range(4)]
     else:
         srt = sorted(wc_winners, key=lambda x: seed_lk[x])
@@ -210,57 +194,51 @@ def sim_playoffs(ranked, cup_champ, soe_champ, subs, ratings):
     return sim_game(bc_winners[0], bc_winners[1], "neutral", True, subs, "playoff_sb", ratings)
 
 # ============================================================
-# 4. RATING EVOLUTION (BENCHMARK ANCHOR)
+# 4. MEAN REVERSION EVOLUTION
 # ============================================================
 def evolve_ratings(ranked, cup_champ, soe_champ, sb_champ, current_ratings):
     final_ratings = {}
     final_deltas = {}
     
-    # Calculate Expected Ranks based on Base Ratings
     expected_ranks = {}
-    sorted_base = sorted(TEAMS, key=lambda t: BASE_RATINGS[t].Overall, reverse=True)
-    for i, team in enumerate(sorted_base): expected_ranks[team] = i + 1
-    
-    # Identify Bottom 8 teams by Base Rating
-    bottom_8 = set(sorted_base[-8:])
+    sorted_current = sorted(TEAMS, key=lambda t: current_ratings[t].Overall, reverse=True)
+    for i, team in enumerate(sorted_current): expected_ranks[team] = i + 1
     
     for rank_idx, team in enumerate(ranked):
         actual_rank = rank_idx + 1
-        base_rating = BASE_RATINGS[team].Overall
+        current_rating = current_ratings[team].Overall
         expected_rank = expected_ranks[team]
         
-        adjustment = 0.0
-        # Standings Reward
-        if actual_rank == 1: adjustment += 1.5
-        elif actual_rank == 2: adjustment += 1.0
-        elif actual_rank == 3: adjustment += 0.75
-        elif actual_rank <= 10: adjustment += 0.25
+        raw_delta = 0.0
+        if actual_rank == 1: raw_delta += 1.5
+        elif actual_rank == 2: raw_delta += 1.0
+        elif actual_rank == 3: raw_delta += 0.75
+        elif actual_rank <= 10: raw_delta += 0.25
         
-        # Expectation Bonus
-        adjustment += (expected_rank - actual_rank) * 0.15
+        raw_delta += (expected_rank - actual_rank) * 0.15
         
-        # Phase Bonuses
         phase_bonus = 0.0
         if team == cup_champ: phase_bonus += 1.0
         if team == soe_champ: phase_bonus += 1.0
         if team == sb_champ:  phase_bonus += 3.0
-        if team in bottom_8: phase_bonus *= 1.5
-        adjustment += phase_bonus
         
-        # Champion Floor & Hard Cap
+        raw_delta += phase_bonus
+        
         is_champion = (team == cup_champ or team == soe_champ or team == sb_champ)
-        if is_champion and adjustment < 0.5: adjustment = 0.5
-        clamped_adj = clamp(adjustment, -4.0, 4.0)
+        if is_champion and raw_delta < 0.5: raw_delta = 0.5
+        clamped_delta = clamp(raw_delta, -4.0, 4.0)
         
-        # Apply to Base Rating (Benchmark Anchor)
-        new_overall = clamp(base_rating + clamped_adj, 40.0, 99.0)
-        actual_shift = new_overall - base_rating
+        # 5% mean reversion to ORIGINAL LEAGUE AVERAGE (prevents 99 inflation and 40 collapse)
+        new_overall = (current_rating + clamped_delta) * 0.95 + (LEAGUE_AVG_BASE * 0.05)
+        
+        new_overall = clamp(new_overall, 40.0, 99.0)
+        actual_shift = new_overall - current_rating
         final_deltas[team] = actual_shift
         
         final_ratings[team] = Ratings(
-            OFF=clamp(BASE_RATINGS[team].OFF + actual_shift, 40, 99),
-            DEF=clamp(BASE_RATINGS[team].DEF + actual_shift, 40, 99),
-            SPT=clamp(BASE_RATINGS[team].SPT + actual_shift, 40, 99),
+            OFF=clamp(current_ratings[team].OFF + actual_shift, 40, 99),
+            DEF=clamp(current_ratings[team].DEF + actual_shift, 40, 99),
+            SPT=clamp(current_ratings[team].SPT + actual_shift, 40, 99),
             Overall=new_overall
         )
     return final_ratings, final_deltas
